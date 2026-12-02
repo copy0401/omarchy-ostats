@@ -1,0 +1,11 @@
+{
+  "ostats.title": "OStats",
+  "ostats.cpu": "CPU",
+  "ostats.ram": "RAM",
+  "ostats.gpu": "GPU",
+  "ostats.vram": "VRAM",
+  "ostats.up": "↑",
+  "ostats.down": "↓",
+  "ostats.kbps": "KB/s",
+  "ostats.unknown": "—"
+}

@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "id": "copy0401.ostats",
+  "name": "OStats",
+  "version": "1.0.0",
+  "author": "copy0401",
+  "license": "MIT",
+  "description": "Compact bar widget: CPU, RAM, GPU and VRAM usage bars plus total network upload/download speed (B/s, KB/s, MB/s auto), refreshed every second.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "activation": "on-demand",
+  "entryPoints": {
+    "barWidget": "OStats.qml"
+  },
+  "barWidget": {
+    "displayName": "OStats",
+    "description": "CPU/RAM/GPU/VRAM usage bars (hover for %) and total network up/down speed with auto B/s-KB/s-MB/s units; numeric % on hover; works on horizontal and vertical bars.",
+    "category": "System",
+    "allowMultiple": true,
+    "defaults": {
+      "updateIntervalMs": 1000
+    },
+    "schema": [
+      {
+        "key": "updateIntervalMs",
+        "type": "integer",
+        "label": "Update interval (ms)",
+        "description": "How often to re-read system stats. 1000 ms = once per second; 500 ms is the practical minimum.",
+        "min": 500,
+        "max": 10000,
+        "step": 100,
+        "defaultValue": 1000
+      }
+    ],
+    "defaultSection": "right"
+  }
+}
