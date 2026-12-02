@@ -156,15 +156,17 @@ BarWidget {
 
   // ---------------------------------------------------------------- layout
   implicitWidth: row.implicitWidth
-  // Fill the bar's full height and center the row, so the widget sits
+  // Fill the bar's full height and center the grid, so the widget sits
   // vertically centered regardless of bar size.
   implicitHeight: Math.max(row.implicitHeight, barSize)
+  height: Math.max(implicitHeight, barSize)
 
   // Horizontal bar: metrics in a row. Vertical bar: metrics stacked.
   Grid {
     id: row
     columns: root.vertical ? 1 : 999
     verticalItemAlignment: Grid.AlignVCenter
+    anchors.verticalCenter: parent.verticalCenter
     rowSpacing: Commons.Style.space(root.vertical ? 4 : 8)
     columnSpacing: Commons.Style.space(8)
 
