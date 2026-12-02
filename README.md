@@ -1,5 +1,7 @@
 # OStats
 
+![OStats preview](preview.png)
+
 Compact Omarchy shell **bar-widget** (Quickshell/QML, inside `omarchy-shell`, no second process).
 
 Shows, every second (configurable, 500 ms minimum):
