@@ -14,7 +14,7 @@ Shows, every second (configurable, 500 ms minimum):
 - **↓ DOWN** total download speed
 
 - **Bars are vertical** progress bars. Percent metrics (CPU/RAM/GPU/VRAM) show **only the bar**;
-  **hover** to reveal `NN %` in a tooltip. UP/DOWN show numeric value + unit.
+  **hover** to reveal `NN %` in a themed tooltip just below the bar. UP/DOWN show numeric value + unit.
 - **Network unit auto-switches**: ` B/s` / `KB/s` / `MB/s`; number unpadded; **reserved width**
   (`000.0` number cell + widest-unit cell) so B/s↔KB/s↔MB/s switches don't shift layout.
 - **Network is summed over all non-loopback interfaces** (`/proc/net/dev`, delta).

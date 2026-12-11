@@ -1,5 +1,7 @@
 import QtQuick
+import Quickshell
 import Quickshell.Io
+import Quickshell.Wayland
 import qs.Commons as Commons
 import qs.Ui
 
@@ -249,23 +251,122 @@ BarWidget {
     implicitWidth: inner.implicitWidth
     implicitHeight: inner.implicitHeight
 
-    // Percent metrics reveal their value through the bar's own tooltip, so it
-    // sizes, positions and delays exactly like every other widget's tooltip.
-    // The bar only shows it while `tooltipHovered` is true.
-    readonly property bool tooltipHovered: hover.containsMouse && metric.revealOnHover
+    // Percent metrics reveal their value in a tooltip while hovered. It is a
+    // tiny layer-shell surface of its own, so it can sit below the bar instead
+    // of being clipped by it, and it takes no input: it never intercepts a
+    // hover or a click meant for the bar beneath it.
     readonly property string tipText: metric.valueText + (metric.unit !== "" ? " " + metric.unit : "")
+    readonly property bool tipHovered: metric.revealOnHover && hover.containsMouse && metric.tipText !== ""
+    property bool tipOpen: false
 
-    function showTip() {
-      if (root.bar && metric.tooltipHovered && metric.tipText !== "")
-        root.bar.showTooltip(metric, metric.tipText)
+    onTipHoveredChanged: {
+      if (tipHovered) tipDelay.restart()
+      else {
+        tipDelay.stop()
+        tipOpen = false
+      }
     }
 
-    function hideTip() {
-      if (root.bar) root.bar.hideTooltip(metric)
+    Timer {
+      id: tipDelay
+      interval: 400
+      onTriggered: if (metric.tipHovered) {
+        metric.tipOpen = true
+        tip.place()
+      }
     }
 
-    onVisibleChanged: if (!visible) hideTip()
-    Component.onDestruction: hideTip()
+    // The widget's width can change while the tooltip is up (network digits
+    // move the slot), so keep it under the metric.
+    Timer {
+      interval: 150
+      running: metric.tipOpen
+      repeat: true
+      onTriggered: tip.place()
+    }
+
+    PanelWindow {
+      id: tip
+      visible: metric.tipOpen && tip.placed
+      screen: metric.QsWindow.window ? metric.QsWindow.window.screen : null
+      color: "transparent"
+      implicitWidth: tipBubble.implicitWidth
+      implicitHeight: tipBubble.implicitHeight
+      exclusionMode: ExclusionMode.Ignore
+      focusable: false
+      mask: Region {}
+      WlrLayershell.layer: WlrLayer.Overlay
+      WlrLayershell.namespace: "ostats-tooltip"
+      WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+
+      anchors.top: tip.edge !== "bottom"
+      anchors.bottom: tip.edge === "bottom"
+      anchors.left: tip.edge !== "right"
+      anchors.right: tip.edge === "right"
+      margins.top: tip.topMargin
+      margins.bottom: tip.bottomMargin
+      margins.left: tip.leftMargin
+      margins.right: tip.rightMargin
+
+      property string edge: root.bar ? root.bar.position : "top"
+      property real topMargin: 0
+      property real bottomMargin: 0
+      property real leftMargin: 0
+      property real rightMargin: 0
+      // Positioned before the surface maps, so it never flashes at 0,0.
+      property bool placed: false
+
+      onVisibleChanged: if (!visible) placed = false
+      onImplicitWidthChanged: if (visible || metric.tipOpen) place()
+      onImplicitHeightChanged: if (visible || metric.tipOpen) place()
+
+      function place() {
+        var win = metric.QsWindow.window
+        if (!win || !win.screen) return
+        var pos = tip.edge
+        var localX = metric.width / 2 - tip.implicitWidth / 2
+        var localY = metric.height + 6
+        if (pos === "bottom") {
+          localY = -tip.implicitHeight - 6
+        } else if (pos === "left") {
+          localX = metric.width + 6
+          localY = metric.height / 2 - tip.implicitHeight / 2
+        } else if (pos === "right") {
+          localX = -tip.implicitWidth - 6
+          localY = metric.height / 2 - tip.implicitHeight / 2
+        }
+
+        var point = win.contentItem.mapFromItem(metric, localX, localY)
+        if (pos === "top" || pos === "bottom")
+          point.x = Math.max(4, Math.min(point.x, win.width - tip.implicitWidth - 4))
+
+        tip.leftMargin = Math.round(point.x)
+        tip.rightMargin = Math.round(win.screen.width - point.x - tip.implicitWidth)
+        tip.topMargin = Math.round(point.y)
+        tip.bottomMargin = Math.round(win.screen.height - point.y - tip.implicitHeight)
+        tip.placed = true
+      }
+
+      BorderSurface {
+        anchors.fill: parent
+        id: tipBubble
+        color: Commons.Color.tooltip.background
+        borderSpec: Commons.Border.surfaceSpec("tooltip", "border", Commons.Color.tooltip.border, 1)
+        radius: Commons.Style.cornerRadius
+        implicitWidth: tipLabel.implicitWidth + 20
+        implicitHeight: tipLabel.implicitHeight + 14
+
+        Text {
+          id: tipLabel
+          anchors.centerIn: parent
+          textFormat: Text.PlainText
+          text: metric.tipText
+          color: Commons.Color.tooltip.text
+          font.family: root.fontFamily
+          font.pixelSize: Commons.Style.font.body
+        }
+      }
+    }
 
     // Hover sensor; doesn't block clicks or other interaction.
     // NOTE: anchors inside a Row break it — keep this on the outer Item.
@@ -274,10 +375,6 @@ BarWidget {
       anchors.fill: parent
       hoverEnabled: true
       acceptedButtons: Qt.NoButton
-      onContainsMouseChanged: {
-        if (containsMouse) metric.showTip()
-        else metric.hideTip()
-      }
     }
 
     // Measuring only — never rendered. Reserves column width; actual value

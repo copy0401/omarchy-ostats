@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "copy0401.ostats",
   "name": "OStats",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "copy0401",
   "license": "MIT",
   "description": "Compact bar widget: CPU, RAM, GPU and VRAM usage bars plus total network upload/download speed (B/s, KB/s, MB/s auto), refreshed every second.",
