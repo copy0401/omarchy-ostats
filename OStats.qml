@@ -53,6 +53,14 @@ BarWidget {
   property real upPeak: 100
   property real downPeak: 100
 
+  // Top-N processes per metric: array of [name, displayString].
+  property var topCpu: []
+  property var topRam: []
+  property var topGpu: []
+  property var topVram: []
+  property var topUp: []
+  property var topDown: []
+
   // ---------------------------------------------------------------- helpers
   function clamp01(v) { return Math.max(0, Math.min(1, v)) }
 
@@ -85,6 +93,35 @@ BarWidget {
     return { num: formatNum(kbps / 1000.0, true), unit: "MB/s" }
   }
 
+  // Build a display list from stats.py's top-N rows. Each row is
+  // [name, pid, value] where `value` is a number whose meaning depends on `kind`:
+  //   "pct"   percent    -> "12.3%"
+  //   "mem"   MiB        -> "4563 MB"
+  //   "net"   KB/s       -> "12.3 MB/s"
+  // The process name is shown with its pid (the biggest instance of that name).
+  function buildTop(rows, kind) {
+    var out = []
+    if (!rows || !Array.isArray(rows)) return out
+    var n = Math.min(rows.length, 5)
+    for (var i = 0; i < n; i++) {
+      var row = rows[i]
+      if (!row || row.length < 3) continue
+      var name = String(row[0])
+      var pid = String(row[1])
+      var v = Number(row[2])
+      if (!isFinite(v)) continue
+      var val
+      if (kind === "mem") val = Math.round(v) + " MB"
+      else if (kind === "net") {
+        var s = formatSpeed(v)
+        val = s.num + " " + s.unit.trim()
+      }
+      else val = formatNum(v, true) + "%"
+      out.push([name, pid, val])
+    }
+    return out
+  }
+
   // Consume one JSON line from stats.py. Everything is untrusted:
   // bounded, type-checked, and anything malformed is dropped silently.
   function applyLine(line) {
@@ -115,6 +152,13 @@ BarWidget {
     // Whitelist vendor names; everything else is just hidden.
     var v = String(obj.gpuVendor || "")
     gpuVendor = (v === "nvidia" || v === "amd" || v === "intel") ? v : ""
+
+    topCpu = buildTop(obj.procCPU, "pct")
+    topRam = buildTop(obj.procRAM, "mem")
+    topGpu = buildTop(obj.procGPU, "pct")
+    topVram = buildTop(obj.procVRAM, "mem")
+    topUp = buildTop(obj.procUp, "net")
+    topDown = buildTop(obj.procDown, "net")
 
     // Auto-scale peaks with slow decay for the network bars.
     if (upKbps >= 0) upPeak = Math.max(upKbps, upPeak * 0.985, 100)
@@ -178,7 +222,9 @@ BarWidget {
       unit: root.upSpeed.unit
       unitWidest: "MB/s"
       showBar: false
+      showTooltip: true
       reserveSample: "000.0"
+      topProcs: root.topUp
       visible: root.upKbps >= 0
     }
 
@@ -188,7 +234,9 @@ BarWidget {
       unit: root.downSpeed.unit
       unitWidest: "MB/s"
       showBar: false
+      showTooltip: true
       reserveSample: "000.0"
+      topProcs: root.topDown
       visible: root.downKbps >= 0
     }
 
@@ -198,6 +246,7 @@ BarWidget {
       valueText: root.formatPct(root.cpuPct)
       ratio: root.pctRatio(root.cpuPct)
       revealOnHover: true
+      topProcs: root.topCpu
       visible: root.cpuPct >= 0
     }
 
@@ -207,6 +256,7 @@ BarWidget {
       valueText: root.formatPct(root.memPct)
       ratio: root.pctRatio(root.memPct)
       revealOnHover: true
+      topProcs: root.topRam
       visible: root.memPct >= 0
     }
 
@@ -216,6 +266,7 @@ BarWidget {
       valueText: root.formatPct(root.gpuPct)
       ratio: root.pctRatio(root.gpuPct)
       revealOnHover: true
+      topProcs: root.topGpu
       visible: root.gpuPct >= 0
     }
 
@@ -225,6 +276,7 @@ BarWidget {
       valueText: root.formatPct(root.vramPct)
       ratio: root.pctRatio(root.vramPct)
       revealOnHover: true
+      topProcs: root.topVram
       visible: root.vramPct >= 0
     }
   }
@@ -243,8 +295,10 @@ BarWidget {
     property real ratio: -1          // 0..1, -1 hides the bar
     property bool showBar: true      // false = value only, no bar
     property bool revealOnHover: false   // hide value until hovered
+    property bool showTooltip: revealOnHover   // hover opens the tooltip
     property string reserveSample: ""    // reserve value-column width for this sample
     property string unitWidest: metric.unit   // widest possible unit for cell width
+    property var topProcs: []                 // [[name, value], ...] top-N processes for this metric
     readonly property bool alarming: showBar && ratio >= 0.9
     readonly property real reservedWidth: reserveSample !== "" ? Math.ceil(reserve.advanceWidth) : 0
 
@@ -256,7 +310,7 @@ BarWidget {
     // of being clipped by it, and it takes no input: it never intercepts a
     // hover or a click meant for the bar beneath it.
     readonly property string tipText: metric.valueText + (metric.unit !== "" ? " " + metric.unit : "")
-    readonly property bool tipHovered: metric.revealOnHover && hover.containsMouse && metric.tipText !== ""
+    readonly property bool tipHovered: metric.showTooltip && hover.containsMouse && metric.tipText !== ""
     property bool tipOpen: false
 
     onTipHoveredChanged: {
@@ -266,6 +320,8 @@ BarWidget {
         tipOpen = false
       }
     }
+
+    onTipOpenChanged: { if (tipOpen) tip.place() }
 
     Timer {
       id: tipDelay
@@ -353,20 +409,76 @@ BarWidget {
         color: Commons.Color.tooltip.background
         borderSpec: Commons.Border.surfaceSpec("tooltip", "border", Commons.Color.tooltip.border, 1)
         radius: Commons.Style.cornerRadius
-        implicitWidth: tipLabel.implicitWidth + 20
-        implicitHeight: tipLabel.implicitHeight + 14
+        implicitWidth: tipColumn.implicitWidth + 20
+        implicitHeight: tipColumn.implicitHeight + 14
 
-        Text {
-          id: tipLabel
+        Column {
+          id: tipColumn
           anchors.centerIn: parent
-          textFormat: Text.PlainText
-          text: metric.tipText
-          color: Commons.Color.tooltip.text
-          font.family: root.fontFamily
-          font.pixelSize: Commons.Style.font.body
+          spacing: Commons.Style.space(2)
+
+          Text {
+            id: tipLabel
+            anchors.horizontalCenter: parent.horizontalCenter
+            textFormat: Text.PlainText
+            text: metric.tipText
+            color: Commons.Color.tooltip.text
+            font.family: root.fontFamily
+            font.pixelSize: Commons.Style.font.body
+            font.bold: true
+          }
+
+          // Top-N processes using this metric, when available.
+          Repeater {
+            id: tipRepeater
+            model: metric.topProcs
+            delegate: Row {
+              spacing: Commons.Style.space(8)
+              Text {
+                text: modelData[0] + " (" + modelData[1] + ")"
+                color: Commons.Color.tooltip.text
+                opacity: 0.75
+                font.family: root.fontFamily
+                font.pixelSize: Commons.Style.font.caption
+                elide: Text.ElideRight
+                width: tipNameColumnWidth
+              }
+              Text {
+                text: modelData[2]
+                color: Commons.Color.tooltip.text
+                font.family: root.fontFamily
+                font.pixelSize: Commons.Style.font.caption
+                horizontalAlignment: Text.AlignRight
+                width: tipValueColumnWidth
+              }
+            }
+          }
         }
       }
     }
+
+    // Reserved column widths for the process list, so values line up in one
+    // column (and units align across rows) regardless of name lengths.
+    readonly property real tipNameColumnWidth: {
+      var w = Commons.Style.space(120)
+      for (var i = 0; i < metric.topProcs.length; i++) {
+        var nm = tipNameMetrics
+        nm.text = metric.topProcs[i][0] + " (" + metric.topProcs[i][1] + ")"
+        w = Math.max(w, nm.advanceWidth + Commons.Style.space(8))
+      }
+      return w
+    }
+    readonly property real tipValueColumnWidth: {
+      var w = Commons.Style.space(28)
+      for (var i = 0; i < metric.topProcs.length; i++) {
+        var vm = tipValueMetrics
+        vm.text = metric.topProcs[i][2]
+        w = Math.max(w, vm.advanceWidth)
+      }
+      return w
+    }
+    TextMetrics { id: tipNameMetrics; font.family: root.fontFamily; font.pixelSize: Commons.Style.font.caption }
+    TextMetrics { id: tipValueMetrics; font.family: root.fontFamily; font.pixelSize: Commons.Style.font.caption }
 
     // Hover sensor; doesn't block clicks or other interaction.
     // NOTE: anchors inside a Row break it — keep this on the outer Item.

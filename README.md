@@ -14,7 +14,13 @@ Shows, every second (configurable, 500 ms minimum):
 - **↓ DOWN** total download speed
 
 - **Bars are vertical** progress bars. Percent metrics (CPU/RAM/GPU/VRAM) show **only the bar**;
-  **hover** to reveal `NN %` in a themed tooltip just below the bar. UP/DOWN show numeric value + unit.
+  **hover** to reveal `NN %` **plus the top 5 processes** using that metric in a themed tooltip just below
+  the bar (each row shows `name (pid)` and a right-aligned value). UP/DOWN also show a tooltip on hover
+  listing the top 5 uploaders/downloaders.
+- **Per-process usage** (tooltip top-5) sources, all built-in and vendor-agnostic:
+  CPU `proc/<pid>/stat` delta, RAM `proc/<pid>/status` `VmRSS`, GPU/VRAM `proc/<pid>/fdinfo`
+  (`amdgpu` only; empty on NVIDIA/Intel), network `ss -etinp` bytes delta (own-user processes only).
+  Processes with the same name are merged into one row (pid of the biggest instance).
 - **Network unit auto-switches**: ` B/s` / `KB/s` / `MB/s`; number unpadded; **reserved width**
   (`000.0` number cell + widest-unit cell) so B/s↔KB/s↔MB/s switches don't shift layout.
 - **Network is summed over all non-loopback interfaces** (`/proc/net/dev`, delta).
@@ -56,9 +62,16 @@ LICENSE
 ## Usage
 
 - Bar widget **OStats** (`copy0401.ostats`). Placement default `right`.
-- **CPU/RAM/GPU/VRAM**: vertical bar; hover → `NN %` tooltip.
+- **CPU/RAM/GPU/VRAM**: vertical bar; hover → `NN %` tooltip plus the **top 5 processes**
+  (by that metric), each `name (pid)` with a right-aligned value (`%` / `MB`).
 - **↑ UP / ↓ DOWN**: total speed, ` B/s`/`KB/s`/`MB/s`, fixed-width cells; no bar.
+  Hover shows the **top 5 uploaders/downloaders** (`name (pid)` + `KB/s`/`MB/s`).
 - **1 s** update; configure `updateIntervalMs` (min 500, max 10000).
+
+> Per-process GPU/VRAM lists come from the kernel `amdgpu` fdinfo (`drm-engine-gfx`,
+> `drm-resident-vram`) and are therefore **empty on NVIDIA/Intel** GPUs. Per-process
+> network lists come from `ss -etinp` and only show **sockets owned by your own user**
+> (revealing other users' processes requires root).
 
 ```bash
 omarchy bar move copy0401.ostats --section right

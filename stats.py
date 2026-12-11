@@ -10,11 +10,32 @@ Fields (null when a metric is not available on this machine):
   down       total download speed KB/s summed over all non-loopback interfaces
   gpuVendor  "nvidia" | "amd" | "intel" | null
 
+Each metric can also carry a top-N list of the processes using it most:
+  procCPU    [[name, percent-of-total], ...]   top5 CPU consumers (by delta)
+  procRAM    [[name, MiB], ...]                top5 RAM consumers (VmRSS)
+  procGPU    [[name, percent], ...]            top5 GPU consumers (drm-engine)
+  procVRAM   [[name, MiB], ...]                top5 VRAM consumers (drm-vram)
+  procUp     [[name, KB/s], ...]               top5 uploaders
+  procDown   [[name, KB/s], ...]               top5 downloaders
+
+Process names are the executable comm (e.g. "brave", "quickshell"). Entries
+are capped (TOP_N) and sorted descending by usage. Sources deliberately avoid
+external packages and are GPU-vendor agnostic:
+  - CPU  : per-process /proc/<pid>/stat utime+stime delta
+  - RAM  : /proc/<pid>/status VmRSS
+  - GPU  : /proc/<pid>/fdinfo/<fd> drm-engine-gfx delta (amdgpu only)
+  - VRAM : /proc/<pid>/fdinfo/<fd> drm-resident-vram (amdgpu only)
+  - NET  : ss -etinp bytes_sent/bytes_received delta per socket inode
+GPU/VRAM per-process data comes from the amdgpu fdinfo interface; NVIDIA and
+Intel drivers do not expose per-process engine/vram residency this way, so on
+those machines procGPU/procVRAM are simply empty.
+
 Usage: stats.py [interval_ms]
 """
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -22,9 +43,38 @@ import time
 
 PROC = "/proc"
 SYS_DRM = "/sys/class/drm"
+DEV_DRM = "/dev/dri"
 
 # Safety bounds: never let a single read block forever or return huge data.
 SUBPROCESS_TIMEOUT = 2.0
+TOP_N = 5
+HZ = 100  # jiffies per second (Linux SCHED_FREQ; os.sysconf SC_CLK_TCK)
+
+
+def merge_rows(rows):
+    """Aggregate raw [name, pid, value] entries by process name.
+
+    Multiple processes sharing a comm (e.g. several brave renderers) collapse
+    into one row summing their values; the reported pid is the one with the
+    largest individual value. Returns sorted [[name, pid, value], ...] trimmed
+    to TOP_N.
+    """
+    total = {}    # name -> sum of values
+    best = {}     # name -> (pid, value) of the largest individual process
+    for name, pid, value in rows:
+        total[name] = total.get(name, 0.0) + value
+        if name not in best or value > best[name][1]:
+            best[name] = (pid, value)
+    merged = [[name, best[name][0], total[name]] for name in total]
+    merged.sort(key=lambda r: -r[2])
+    return merged[:TOP_N]
+
+# inode -> (up_total, down_total, pid) for network deltas
+_net_prev = {}
+# pid -> { fd: (gfx_ns, vram_kib) } for drm deltas
+_drm_prev = {}
+# pid -> (busy_jiffies, total_jiffies) for per-process cpu deltas
+_cpu_prev = {}
 
 
 def read_text(path, limit=65536):
@@ -45,7 +95,36 @@ def read_int(path):
         return None
 
 
+def pids():
+    """Yield alive process pids; safest enumeration (skips kernel threads)."""
+    try:
+        entries = os.listdir(PROC)
+    except OSError:
+        return
+    for e in entries:
+        if e.isdigit():
+            yield e
+
+
+def prune_maps():
+    """Drop state for pids/fds that no longer exist (keeps maps bounded)."""
+    live = set(pids())
+    for m in (_cpu_prev, _drm_prev):
+        for pid in list(m):
+            if pid not in live:
+                del m[pid]
+
+
+def proc_comm(pid):
+    """Executable comm, e.g. 'brave'; from /proc/<pid>/comm."""
+    c = read_text(os.path.join(PROC, pid, "comm"), 256)
+    if c is None:
+        return None
+    return c.strip()[:32] or None
+
+
 # ---------------------------------------------------------------- CPU
+
 
 def cpu_sample():
     """Return (busy, total) jiffies summed over all CPUs."""
@@ -61,11 +140,51 @@ def cpu_sample():
                 return None
             if len(nums) < 4:
                 return None
-            # user nice system idle iowait irq softirq steal ...
             idle = nums[3] + (nums[4] if len(nums) > 4 else 0)
             total = sum(nums)
             return (total - idle, total)
     return None
+
+
+def proc_cpu_delta(pid, total_delta):
+    """Percent of total CPU capacity this process used since last sample."""
+    stat = read_text(os.path.join(PROC, pid, "stat"), 8192)
+    if not stat:
+        return None
+    # The comm (in parens) may contain spaces; split on the last ')'.
+    idx = stat.rfind(")")
+    if idx < 0:
+        return None
+    rest = stat[idx + 1:].split()
+    # rest[0]=state, rest[11]=utime, rest[12]=stime
+    try:
+        utime = int(rest[11])
+        stime = int(rest[12])
+    except (IndexError, ValueError):
+        return None
+    busy = utime + stime
+    prev = _cpu_prev.get(pid)
+    _cpu_prev[pid] = busy
+    if prev is None or total_delta <= 0:
+        return None
+    delta = busy - prev
+    if delta < 0:
+        return None
+    # delta jiffies / (total_delta jiffies) * 100 == % of total capacity
+    return min(100.0, 100.0 * delta / total_delta)
+
+
+def top_cpu(ncpu, total_delta):
+    rows = []
+    for pid in pids():
+        pct = proc_cpu_delta(pid, total_delta)
+        if pct is None or pct <= 0:
+            continue
+        name = proc_comm(pid)
+        if not name:
+            continue
+        rows.append([name, pid, pct])
+    return merge_rows(rows)
 
 
 # ---------------------------------------------------------------- MEM
@@ -92,7 +211,6 @@ def mem_percent():
     if not total or total <= 0:
         return None
     if available is None:
-        # Fall back to MemFree if MemAvailable is missing (very old kernels).
         available = 0
         for line in text.splitlines():
             if line.startswith("MemFree:"):
@@ -104,6 +222,33 @@ def mem_percent():
     used = total - available
     pct = 100.0 * used / total
     return max(0.0, min(100.0, pct))
+
+
+def proc_ram_mib(pid):
+    status = read_text(os.path.join(PROC, pid, "status"), 65536)
+    if not status:
+        return None
+    for line in status.splitlines():
+        if line.startswith("VmRSS:"):
+            try:
+                kb = int(line.split()[1])
+            except (IndexError, ValueError):
+                return None
+            return kb / 1024.0
+    return None
+
+
+def top_ram():
+    rows = []
+    for pid in pids():
+        mib = proc_ram_mib(pid)
+        if mib is None or mib <= 0:
+            continue
+        name = proc_comm(pid)
+        if not name:
+            continue
+        rows.append([name, pid, mib])
+    return merge_rows(rows)
 
 
 # ---------------------------------------------------------------- NET
@@ -131,6 +276,88 @@ def net_sample():
         except ValueError:
             continue
     return (rx_total, tx_total)
+
+
+def _ss_output():
+    exe = shutil.which("ss")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run(
+            [exe, "-etinp"],
+            capture_output=True, text=True, timeout=SUBPROCESS_TIMEOUT, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    return out.stdout
+
+
+def top_net(elapsed):
+    """Return (up_rows, down_rows) top-N uploaders/downloaders by KB/s.
+
+    Per-process names come from `users:` which, without root, only reveals
+    sockets owned by this process's user (child of the compositor). Sockets of
+    other users appear but without a name/pid and are skipped.
+    """
+    out = _ss_output()
+    if not out:
+        return [], []
+    current = {}  # inode -> (up_total, down_total, pid)
+    for line in out.splitlines():
+        pid = None
+        up = down = ino = None
+        for tok in line.split():
+            if tok.startswith("ino:"):
+                try:
+                    ino = int(tok[4:])
+                except ValueError:
+                    ino = None
+            elif tok.startswith("bytes_sent:"):
+                try:
+                    up = int(tok[11:])
+                except ValueError:
+                    up = None
+            elif tok.startswith("bytes_received:"):
+                try:
+                    down = int(tok[15:])
+                except ValueError:
+                    down = None
+            elif tok.startswith("users:") and "((" in tok:
+                m = re.search(r"pid=(\d+)", tok)
+                if m:
+                    pid = m.group(1)
+            if ino is not None and up is not None and down is not None and pid is not None:
+                current[ino] = (up, down, pid)
+                ino = up = down = pid = None
+    # Reset tracking so closed sockets don't poison future deltas.
+    global _net_prev
+    prev = _net_prev
+    _net_prev = {}
+    acc_up = {}
+    acc_down = {}
+    for ino, (up_t, down_t, pid) in current.items():
+        p = prev.get(ino)
+        _net_prev[ino] = (up_t, down_t, pid)
+        if p is None:
+            continue
+        up_delta = up_t - p[0]
+        down_delta = down_t - p[1]
+        if up_delta < 0 or down_delta < 0:
+            continue
+        kbps_up = up_delta / elapsed / 1000.0
+        kbps_down = down_delta / elapsed / 1000.0
+        name = proc_comm(pid)
+        if not name:
+            continue
+        if kbps_up > 0:
+            acc_up.setdefault(name, []).append([name, pid, kbps_up])
+        if kbps_down > 0:
+            acc_down.setdefault(name, []).append([name, pid, kbps_down])
+    up_rows = merge_rows([e for v in acc_up.values() for e in v])
+    down_rows = merge_rows([e for v in acc_down.values() for e in v])
+    return up_rows, down_rows
 
 
 # ---------------------------------------------------------------- GPU
@@ -198,11 +425,9 @@ def sysfs_gpu(dev):
     """AMD (amdgpu) / Intel (i915, xe) stats from sysfs; (gpu, vram)."""
     gpu_pct = None
     vram_pct = None
-    # AMD amdgpu exposes busy percent; Intel generally does not.
     busy = read_int(os.path.join(dev, "gpu_busy_percent"))
     if busy is not None:
         gpu_pct = max(0, min(100, busy))
-    # AMD VRAM; Intel uses shared system memory and has no mem_info_vram_*.
     used = read_int(os.path.join(dev, "mem_info_vram_used"))
     total = read_int(os.path.join(dev, "mem_info_vram_total"))
     if used is not None and total is not None and total > 0:
@@ -212,7 +437,6 @@ def sysfs_gpu(dev):
 
 def gpu_stats():
     """Return (vendor, gpu_pct, vram_pct); Nones when unknown."""
-    # NVIDIA first: most reliable source when the driver is installed.
     nv = nvidia_gpu()
     if nv is not None:
         return ("nvidia", nv[0], nv[1])
@@ -221,6 +445,101 @@ def gpu_stats():
         return (None, None, None)
     gpu_pct, vram_pct = sysfs_gpu(dev)
     return (vendor, gpu_pct, vram_pct)
+
+
+def _drm_fds(pid):
+    """Set of this pid's fds whose target is under /dev/dri (GPU clients)."""
+    fds = set()
+    try:
+        names = os.listdir(os.path.join(PROC, pid, "fd"))
+    except OSError:
+        return fds
+    for fd in names:
+        if not fd.isdigit():
+            continue
+        try:
+            target = os.readlink(os.path.join(PROC, pid, "fd", fd))
+        except OSError:
+            continue
+        if target.startswith(DEV_DRM):
+            fds.add(fd)
+    return fds
+
+
+def _drm_client(pid, fd):
+    """(gfx_ns, vram_kib) for one drm fd; None if no engine data."""
+    info = read_text(os.path.join(PROC, pid, "fdinfo", fd), 65536)
+    if not info:
+        return None
+    gfx = None
+    vram = None
+    for line in info.splitlines():
+        if line.startswith("drm-engine-gfx:"):
+            try:
+                gfx = int(line.split(":")[1])
+            except (IndexError, ValueError):
+                gfx = None
+        elif line.startswith("drm-resident-vram:"):
+            try:
+                # "drm-resident-vram:\t255076 KiB"
+                parts = line.split(":")
+                vram = int(parts[1].split()[0])
+            except (IndexError, ValueError):
+                vram = None
+    return (gfx, vram)
+
+
+def top_drm():
+    """(gpu_rows, vram_rows) top-N by drm-engine-gfx delta / drm-resident-vram.
+
+    drm-engine-gfx / drm-resident-vram are exposed by amdgpu fdinfo; NVIDIA and
+    Intel drivers do not provide these, so on those machines both lists are
+    empty. GPU engines report a cumulative ns counter; deltas give per-process
+    utilization over the sample window.
+    """
+    global _drm_prev
+    prev = _drm_prev
+    cur = {}
+    acc_gfx = {}
+    acc_vram = {}
+    for pid in pids():
+        fds = _drm_fds(pid)
+        if not fds:
+            continue
+        per_fd = {}
+        cur[pid] = per_fd
+        prev_fds = prev.get(pid, {})
+        total_vram = 0.0
+        for fd in fds:
+            cl = _drm_client(pid, fd)
+            if cl is None:
+                continue
+            gfx, vram = cl
+            per_fd[fd] = (gfx, vram)
+            if vram is not None:
+                total_vram += vram
+            p = prev_fds.get(fd)
+            if gfx is not None and p is not None and p[0] is not None:
+                delta = gfx - p[0]
+                if delta > 0:
+                    acc_gfx[pid] = acc_gfx.get(pid, 0.0) + delta
+        if total_vram > 0:
+            acc_vram[pid] = acc_vram.get(pid, 0.0) + total_vram
+    _drm_prev = cur
+
+    gpu_rows = []
+    vram_rows = []
+    for pid, ns in acc_gfx.items():
+        name = proc_comm(pid)
+        if not name:
+            continue
+        gpu_rows.append([name, pid, ns])
+    for pid, kib in acc_vram.items():
+        name = proc_comm(pid)
+        if not name:
+            continue
+        vram_rows.append([name, pid, kib / 1024.0])
+    return merge_rows(gpu_rows), merge_rows(vram_rows)
 
 
 # ---------------------------------------------------------------- LOOP
@@ -236,16 +555,18 @@ def main():
     prev_cpu = cpu_sample()
     prev_net = net_sample()
     prev_time = time.monotonic()
+    ncpu = os.cpu_count() or 1
 
     while True:
         time.sleep(interval)
+        prune_maps()
 
         now = time.monotonic()
         elapsed = max(1e-6, now - prev_time)
 
-        # CPU delta
         cpu_pct = None
         cur_cpu = cpu_sample()
+        total_delta = None
         if prev_cpu is not None and cur_cpu is not None:
             busy_delta = cur_cpu[0] - prev_cpu[0]
             total_delta = cur_cpu[1] - prev_cpu[1]
@@ -253,7 +574,6 @@ def main():
                 cpu_pct = max(0.0, min(100.0, 100.0 * busy_delta / total_delta))
         prev_cpu = cur_cpu
 
-        # Network delta (KB/s = 1000 bytes/s, decimal kilobytes)
         up_kbps = None
         down_kbps = None
         cur_net = net_sample()
@@ -267,6 +587,11 @@ def main():
 
         gpu_vendor, gpu_pct, vram_pct = gpu_stats()
 
+        proc_up, proc_down = top_net(elapsed)
+        proc_cpu = top_cpu(ncpu, total_delta) if total_delta else []
+        proc_ram = top_ram()
+        proc_gpu, proc_vram = top_drm() if gpu_vendor == "amd" else ([], [])
+
         record = {
             "cpu": cpu_pct,
             "mem": mem_percent(),
@@ -275,6 +600,12 @@ def main():
             "up": up_kbps,
             "down": down_kbps,
             "gpuVendor": gpu_vendor,
+            "procCPU": proc_cpu,
+            "procRAM": proc_ram,
+            "procGPU": proc_gpu,
+            "procVRAM": proc_vram,
+            "procUp": proc_up,
+            "procDown": proc_down,
         }
         try:
             line = json.dumps(record, separators=(",", ":"))
