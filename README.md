@@ -45,7 +45,7 @@ Shows, every second (configurable, 500 ms minimum):
 ## Install
 
 ```bash
-omarchy plugin add https://github.com/<your-username>/<repo>.git --enable
+omarchy plugin add https://github.com/copy0401/omarchy-ostats.git --enable
 # or local copy:
 cp -r copy0401.ostats ~/.config/omarchy/plugins/copy0401.ostats
 omarchy plugin enable copy0401.ostats
