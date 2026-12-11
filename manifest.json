@@ -19,7 +19,8 @@
     "category": "System",
     "allowMultiple": true,
     "defaults": {
-      "updateIntervalMs": 1000
+      "updateIntervalMs": 1000,
+      "showNetwork": true
     },
     "schema": [
       {
@@ -31,6 +32,13 @@
         "max": 10000,
         "step": 100,
         "defaultValue": 1000
+      },
+      {
+        "key": "showNetwork",
+        "type": "boolean",
+        "label": "Show network speed",
+        "description": "Show the UP/DOWN network speed next to the usage bars.",
+        "defaultValue": true
       }
     ],
     "defaultSection": "right"

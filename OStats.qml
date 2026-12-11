@@ -36,6 +36,8 @@ BarWidget {
 
   // ---------------------------------------------------------------- state
   // Percent metrics use -1 for "unknown"; such metrics are hidden.
+  readonly property bool showNetwork: setting("showNetwork", true) !== false
+
   property real cpuPct: -1
   property real memPct: -1
   property real gpuPct: -1
@@ -177,7 +179,7 @@ BarWidget {
       unitWidest: "MB/s"
       showBar: false
       reserveSample: "000.0"
-      visible: root.upKbps >= 0
+      visible: root.showNetwork && root.upKbps >= 0
     }
 
     Metric {
@@ -187,7 +189,7 @@ BarWidget {
       unitWidest: "MB/s"
       showBar: false
       reserveSample: "000.0"
-      visible: root.downKbps >= 0
+      visible: root.showNetwork && root.downKbps >= 0
     }
 
     Metric {

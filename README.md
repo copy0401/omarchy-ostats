@@ -59,10 +59,12 @@ LICENSE
 - **CPU/RAM/GPU/VRAM**: vertical bar; hover → `NN %` tooltip.
 - **↑ UP / ↓ DOWN**: total speed, ` B/s`/`KB/s`/`MB/s`, fixed-width cells; no bar.
 - **1 s** update; configure `updateIntervalMs` (min 500, max 10000).
+- Hide UP/DOWN with `showNetwork` (default `true`).
 
 ```bash
 omarchy bar move copy0401.ostats --section right
 omarchy bar set copy0401.ostats updateIntervalMs 1000 --json   # 1 s (default); 500 = min
+omarchy bar set copy0401.ostats showNetwork false --json       # hide network speed
 omarchy plugin disable copy0401.ostats
 ```
 
