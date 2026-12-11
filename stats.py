@@ -75,6 +75,9 @@ _net_prev = {}
 _drm_prev = {}
 # pid -> (busy_jiffies, total_jiffies) for per-process cpu deltas
 _cpu_prev = {}
+_io_prev = None
+_swap_tick = 0
+_last_proc_swap = []
 
 
 def read_text(path, limit=65536):
@@ -248,6 +251,161 @@ def top_ram():
         if not name:
             continue
         rows.append([name, pid, mib])
+    return merge_rows(rows)
+
+
+# ---------------------------------------------------------------- DISK
+
+def disk_stats():
+    """Root-filesystem usage + list of all mounts.
+
+    Returns (root_used_pct, root_total_kb, root_used_kb, root_free_kb, mounts)
+    where mounts is [[mountpoint, used_pct], ...] for the tooltip. None when
+    the root filesystem cannot be statted.
+    """
+    try:
+        st = os.statvfs("/")
+    except OSError:
+        return None
+    if not st.f_blocks:
+        return None
+    total = st.f_blocks * st.f_frsize
+    free = st.f_bavail * st.f_frsize
+    used = total - free
+    pct = min(100.0, 100.0 * used / total) if total > 0 else 0.0
+
+    mounts = []
+    try:
+        text = read_text(os.path.join(PROC, "mounts"), 65536)
+    except Exception:
+        text = None
+    if text:
+        seen = set()
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            dev, mount, fstype = parts[0], parts[1], parts[2]
+            if mount in seen or mount not in ("/", "/home", "/boot", "/var", "/tmp"):
+                continue
+            seen.add(mount)
+            try:
+                ms = os.statvfs(mount)
+            except OSError:
+                continue
+            if not ms.f_blocks:
+                continue
+            mtotal = ms.f_blocks * ms.f_frsize
+            mfree = ms.f_bavail * ms.f_frsize
+            mused = mtotal - mfree
+            mpct = min(100.0, 100.0 * mused / mtotal) if mtotal > 0 else 0.0
+            mounts.append([mount, mpct])
+    return (pct, total // 1024, used // 1024, free // 1024, mounts)
+
+
+# ---------------------------------------------------------------- DISK IO
+
+def disk_io_sample():
+    """Return (read_bytes, write_bytes) cumulative over physical disks.
+
+    Physical block devices have a short name (sda, nvme0n1, vda...) with a
+    whitespace-normalized row in /proc/diskstats; partition rows end in a digit.
+    Only whole-disk rows that contain at least one letter are counted.
+    """
+    text = read_text(os.path.join(PROC, "diskstats"), 65536)
+    if not text:
+        return None
+    r_bytes = 0
+    w_bytes = 0
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) < 14:
+            continue
+        name = fields[2]
+        # Whole-disk names are short and contain a letter (sdX, nvme0n1, vda).
+        if len(name) > 12 or not any(c.isalpha() for c in name):
+            continue
+        try:
+            rsect = int(fields[5])
+            wsect = int(fields[9])
+        except (IndexError, ValueError):
+            continue
+        r_bytes += rsect * 512
+        w_bytes += wsect * 512
+    return (r_bytes, w_bytes)
+
+
+def disk_io_speed(elapsed):
+    """(read_kbps, write_kbps) over the last interval; None when unavailable."""
+    global _io_prev
+    cur = disk_io_sample()
+    if cur is None:
+        return None
+    prev = _io_prev
+    _io_prev = cur
+    if prev is None:
+        return None
+    rd = max(0, cur[0] - prev[0]) / elapsed / 1000.0
+    wr = max(0, cur[1] - prev[1]) / elapsed / 1000.0
+    return (rd, wr)
+
+
+# ---------------------------------------------------------------- SWAP
+
+def swap_stats():
+    """(used_pct, used_kb, total_kb) from /proc/meminfo; None when no swap."""
+    text = read_text(os.path.join(PROC, "meminfo"), 65536)
+    if not text:
+        return None
+    total = None
+    free = None
+    for line in text.splitlines():
+        if line.startswith("SwapTotal:"):
+            try:
+                total = int(line.split()[1])
+            except (IndexError, ValueError):
+                total = None
+        elif line.startswith("SwapFree:"):
+            try:
+                free = int(line.split()[1])
+            except (IndexError, ValueError):
+                free = None
+    if total is None or free is None:
+        return None
+    if total <= 0:
+        return None
+    used = max(0, total - free)
+    pct = min(100.0, 100.0 * used / total)
+    return (pct, used, total)
+
+
+def proc_swap_kb(pid):
+    """Swap Pss (kB) for one process from /proc/<pid>/smaps; None if unknown."""
+    smaps = read_text(os.path.join(PROC, pid, "smaps"), 262144)
+    if not smaps:
+        return None
+    total = 0
+    for line in smaps.splitlines():
+        if line.startswith("SwapPss:"):
+            try:
+                total += int(line.split()[1])
+            except (IndexError, ValueError):
+                pass
+    return total
+
+
+def top_swap():
+    """Top-N processes by SwapPss; only the caller's own processes (root needed
+    to read other users' smaps), so without root it is limited to own processes."""
+    rows = []
+    for pid in pids():
+        kb = proc_swap_kb(pid)
+        if kb is None or kb <= 0:
+            continue
+        name = proc_comm(pid)
+        if not name:
+            continue
+        rows.append([name, pid, kb])
     return merge_rows(rows)
 
 
@@ -592,6 +750,18 @@ def main():
         proc_ram = top_ram()
         proc_gpu, proc_vram = top_drm() if gpu_vendor == "amd" else ([], [])
 
+        # Disk / IO / Swap.
+        ds = disk_stats()
+        io = disk_io_speed(elapsed)
+        sw = swap_stats()
+        # Per-process swap reads /proc/<pid>/smaps, which is expensive; sample
+        # it every 3rd tick instead of every tick (cached between samples).
+        global _swap_tick, _last_proc_swap
+        _swap_tick += 1
+        if _swap_tick % 3 == 1:
+            _last_proc_swap = top_swap()
+        proc_swap = _last_proc_swap
+
         record = {
             "cpu": cpu_pct,
             "mem": mem_percent(),
@@ -606,6 +776,17 @@ def main():
             "procVRAM": proc_vram,
             "procUp": proc_up,
             "procDown": proc_down,
+            "diskPct": ds[0] if ds else -1,
+            "diskTotal": ds[1] if ds else -1,
+            "diskUsed": ds[2] if ds else -1,
+            "diskFree": ds[3] if ds else -1,
+            "diskMounts": ds[4] if ds else [],
+            "ioRead": io[0] if io else -1,
+            "ioWrite": io[1] if io else -1,
+            "swapPct": sw[0] if sw else -1,
+            "swapUsed": sw[1] if sw else -1,
+            "swapTotal": sw[2] if sw else -1,
+            "procSwap": proc_swap,
         }
         try:
             line = json.dumps(record, separators=(",", ":"))

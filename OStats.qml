@@ -49,17 +49,155 @@ BarWidget {
   readonly property var downSpeed: formatSpeed(downKbps)
   property string gpuVendor: ""
 
+  // Disk usage / IO / swap. -1 unknown; MB for sizes, KB/s for speeds.
+  property real diskPct: -1
+  property real diskTotalMB: -1
+  property real diskUsedMB: -1
+  property real diskFreeMB: -1
+  property var diskMounts: []
+  property real ioReadKbps: -1
+  property real ioWriteKbps: -1
+  readonly property var ioReadSpeed: formatSpeed(ioReadKbps)
+  readonly property var ioWriteSpeed: formatSpeed(ioWriteKbps)
+  property real swapPct: -1
+  property real swapUsedMB: -1
+  property real swapTotalMB: -1
+
   // Slowly-decaying auto-scale peaks for the network bars.
   property real upPeak: 100
   property real downPeak: 100
 
-  // Top-N processes per metric: array of [name, displayString].
+  // Top-N processes per metric: array of [name, pid, displayString].
   property var topCpu: []
   property var topRam: []
   property var topGpu: []
   property var topVram: []
   property var topUp: []
   property var topDown: []
+  property var topSwap: []
+
+  // ---------------------------------------------------------------- config
+  // Which metrics are shown (toggled from the right-click settings panel).
+  property bool showUp: setting("showUp", true)
+  property bool showDown: setting("showDown", true)
+  property bool showCpu: setting("showCpu", true)
+  property bool showRam: setting("showRam", true)
+  property bool showGpu: setting("showGpu", true)
+  property bool showVram: setting("showVram", true)
+  property bool showDisk: setting("showDisk", true)
+  property bool showIo: setting("showIo", true)
+  property bool showIoRead: setting("showIoRead", showIo)
+  property bool showIoWrite: setting("showIoWrite", showIo)
+  property bool showSwap: setting("showSwap", true)
+  // Order index (lower = more left/up); settings panel reorders these.
+  property int orderUp: setting("orderUp", 0)
+  property int orderDown: setting("orderDown", 1)
+  property int orderCpu: setting("orderCpu", 2)
+  property int orderRam: setting("orderRam", 3)
+  property int orderSwap: setting("orderSwap", 4)
+  property int orderGpu: setting("orderGpu", 5)
+  property int orderVram: setting("orderVram", 6)
+  property int orderDisk: setting("orderDisk", 7)
+  property int orderIoRead: setting("orderIoRead", 8)
+  property int orderIoWrite: setting("orderIoWrite", 9)
+  // Per-metric alert thresholds (%). warn < used < crit.
+  property real cpuWarn: setting("cpuWarn", 70)
+  property real cpuCrit: setting("cpuCrit", 90)
+  property real ramWarn: setting("ramWarn", 80)
+  property real ramCrit: setting("ramCrit", 95)
+  property real gpuWarn: setting("gpuWarn", 70)
+  property real gpuCrit: setting("gpuCrit", 90)
+  property real vramWarn: setting("vramWarn", 80)
+  property real vramCrit: setting("vramCrit", 95)
+  property real diskWarn: setting("diskWarn", 90)
+  property real diskCrit: setting("diskCrit", 97)
+  property real swapWarn: setting("swapWarn", 80)
+  property real swapCrit: setting("swapCrit", 95)
+
+  // ---------------------------------------------------------------- metrics model
+  // Raw metric descriptors; `orderedMetrics` sorts/filters them for the bar.
+  readonly property var metricList: [
+    { id: "up",   order: orderUp,   visible: showUp && upKbps >= 0,   label: strings.t("ostats.up"),   settingsLabel: "NET↑", unit: upSpeed.unit,   unitWidest: "MB/s", valueText: upSpeed.num, ratio: -1, showBar: false, revealOnHover: false, showTooltip: true, reserveSample: "000.0", top: topUp, warn: 0, crit: 0, details: [] },
+    { id: "down", order: orderDown, visible: showDown && downKbps >= 0, label: strings.t("ostats.down"), settingsLabel: "NET↓", unit: downSpeed.unit, unitWidest: "MB/s", valueText: downSpeed.num, ratio: -1, showBar: false, revealOnHover: false, showTooltip: true, reserveSample: "000.0", top: topDown, warn: 0, crit: 0, details: [] },
+    { id: "ioRead",  order: orderIoRead, visible: showIoRead && ioReadKbps >= 0, label: strings.t("ostats.ioR"), settingsLabel: "IO▲", unit: ioReadSpeed.unit, unitWidest: "MB/s", valueText: ioReadSpeed.num, ratio: -1, showBar: false, revealOnHover: false, showTooltip: true, reserveSample: "000.0", top: [], warn: 0, crit: 0, details: [] },
+    { id: "ioWrite", order: orderIoWrite, visible: showIoWrite && ioWriteKbps >= 0, label: strings.t("ostats.ioW"), settingsLabel: "IO▼", unit: ioWriteSpeed.unit, unitWidest: "MB/s", valueText: ioWriteSpeed.num, ratio: -1, showBar: false, revealOnHover: false, showTooltip: true, reserveSample: "000.0", top: [], warn: 0, crit: 0, details: [] },
+    { id: "cpu",  order: orderCpu,  visible: showCpu && cpuPct >= 0,  label: strings.t("ostats.cpu"),  unit: "%", unitWidest: "%", valueText: formatPct(cpuPct), ratio: pctRatio(cpuPct), showBar: true, revealOnHover: true, showTooltip: true, reserveSample: "", top: topCpu, warn: cpuWarn, crit: cpuCrit, details: [] },
+    { id: "ram",  order: orderRam,  visible: showRam && memPct >= 0,  label: strings.t("ostats.ram"),  unit: "%", unitWidest: "%", valueText: formatPct(memPct), ratio: pctRatio(memPct), showBar: true, revealOnHover: true, showTooltip: true, reserveSample: "", top: topRam, warn: ramWarn, crit: ramCrit, details: [] },
+    { id: "gpu",  order: orderGpu,  visible: showGpu && gpuPct >= 0,  label: strings.t("ostats.gpu"),  unit: "%", unitWidest: "%", valueText: formatPct(gpuPct), ratio: pctRatio(gpuPct), showBar: true, revealOnHover: true, showTooltip: true, reserveSample: "", top: topGpu, warn: gpuWarn, crit: gpuCrit, details: [] },
+    { id: "vram", order: orderVram, visible: showVram && vramPct >= 0, label: strings.t("ostats.vram"), unit: "%", unitWidest: "%", valueText: formatPct(vramPct), ratio: pctRatio(vramPct), showBar: true, revealOnHover: true, showTooltip: true, reserveSample: "", top: topVram, warn: vramWarn, crit: vramCrit, details: [] },
+    { id: "disk", order: orderDisk, visible: showDisk && diskPct >= 0, label: strings.t("ostats.hd"), unit: "%", unitWidest: "%", valueText: formatPct(diskPct), ratio: pctRatio(diskPct), showBar: true, revealOnHover: true, showTooltip: true, reserveSample: "", top: [], warn: diskWarn, crit: diskCrit, details: diskDetails() },
+    { id: "swap", order: orderSwap, visible: showSwap && swapPct >= 0, label: strings.t("ostats.swp"), unit: "%", unitWidest: "%", valueText: formatPct(swapPct), ratio: pctRatio(swapPct), showBar: true, revealOnHover: true, showTooltip: true, reserveSample: "", top: topSwap, warn: swapWarn, crit: swapCrit, details: swapDetails() }
+  ]
+
+  readonly property var orderedMetrics: {
+    var arr = []
+    for (var i = 0; i < metricList.length; i++) {
+      var m = metricList[i]
+      if (m.visible) arr.push(m)
+    }
+    arr.sort(function(a, b) { return a.order - b.order })
+    return arr
+  }
+
+  // Items shown in the settings panel, in the same order as the bar
+  // (sorted by the per-metric order index). Includes hidden metrics so they
+  // can be toggled back on.
+  readonly property var settingsItems: {
+    var arr = []
+    for (var i = 0; i < metricList.length; i++) arr.push(metricList[i])
+    arr.sort(function(a, b) { return a.order - b.order })
+    var out = []
+    for (var j = 0; j < arr.length; j++) {
+      var m = arr[j]
+      out.push({ id: m.id, label: m.settingsLabel || m.label, visible: m.visible })
+    }
+    return out
+  }
+
+  // Detail lines shown in the disk tooltip: used/total + each mount.
+  function diskDetails() {
+    var d = []
+    if (diskTotalMB >= 0 && diskUsedMB >= 0)
+      d.push(strings.t("ostats.diskUsed") + " " + formatNum(diskUsedMB, true) + " / " + formatNum(diskTotalMB, true) + " MB")
+    for (var i = 0; i < diskMounts.length; i++)
+      d.push(diskMounts[i][0] + " " + diskMounts[i][1])
+    return d
+  }
+  function swapDetails() {
+    var d = []
+    if (swapTotalMB >= 0 && swapUsedMB >= 0)
+      d.push(strings.t("ostats.swapUsed") + " " + formatNum(swapUsedMB, true) + " / " + formatNum(swapTotalMB, true) + " MB")
+    return d
+  }
+
+  // ---------------------------------------------------------------- settings panel
+  property bool settingsOpen: false
+
+  // Merge `values` into the widget's persisted shell.json entry (same pattern
+  // as the built-in clock widget) so changes survive restart.
+  function persistSettings(values) {
+    var entry = { id: root.moduleName }
+    for (var key in root.settings) if (key !== "id") entry[key] = root.settings[key]
+    for (var k in values) entry[k] = values[k]
+    root.settings = entry
+    if (root.bar && root.bar.shell && typeof root.bar.shell.updateEntryInline === "function")
+      root.bar.shell.updateEntryInline(root.moduleName, entry)
+  }
+
+  function setMetricVisible(id, on) {
+    var key = (id === "ioRead") ? "showIoRead"
+      : (id === "ioWrite") ? "showIoWrite" : ("show" + cap(id))
+    persistSettings({ [key]: on })
+  }
+  function moveMetric(id, dir) {
+    var orderKey = "order" + cap(id)
+    var next = Math.max(0, Number(root[orderKey]) + dir)
+    if (next !== Number(root[orderKey])) persistSettings({ [orderKey]: next })
+  }
+  function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1) }
+
+  // Reorder-arrow glyph for a settings row's up/down buttons.
+  function reorderArrow(id, dir) { return dir < 0 ? "↑" : "↓" }
 
   // ---------------------------------------------------------------- helpers
   function clamp01(v) { return Math.max(0, Math.min(1, v)) }
@@ -91,6 +229,27 @@ BarWidget {
     if (bps < 1000) return { num: formatNum(bps, false), unit: " B/s" }  // B/s integer, leading space for reserved width
     if (kbps < 1000) return { num: formatNum(kbps, true), unit: "KB/s" }
     return { num: formatNum(kbps / 1000.0, true), unit: "MB/s" }
+  }
+
+  // Alert level for a percentage metric. 0 = normal, 1 = warn, 2 = crit.
+  // Only percentage bars use thresholds; pure speed readouts never alert.
+  function alertLevel(p, warn, crit) {
+    if (p < 0 || !isFinite(p)) return 0
+    if (p >= crit) return 2
+    if (p >= warn) return 1
+    return 0
+  }
+
+  // Interpolate between accent (level 0) and urgent (level 2). Level 1 is the
+  // midpoint, so no new theme token is needed and it works in any theme.
+  function alertColor(level, warnAmber) {
+    if (level <= 0) return accent
+    if (level >= 2) return urgent
+    var t = warnAmber || 0.5
+    var from = accent, to = urgent
+    return Qt.rgba(from.r + (to.r - from.r) * t,
+                   from.g + (to.g - from.g) * t,
+                   from.b + (to.b - from.b) * t, 1.0)
   }
 
   // Build a display list from stats.py's top-N rows. Each row is
@@ -153,12 +312,34 @@ BarWidget {
     var v = String(obj.gpuVendor || "")
     gpuVendor = (v === "nvidia" || v === "amd" || v === "intel") ? v : ""
 
+    // Disk / IO / Swap. stats.py sends sizes in KB; convert to MB here.
+    function mb(v) { var n = Number(v); return isFinite(n) && n >= 0 ? n / 1024.0 : -1 }
+
+    diskPct = pct(obj.diskPct)
+    diskTotalMB = mb(obj.diskTotal)
+    diskUsedMB = mb(obj.diskUsed)
+    diskFreeMB = mb(obj.diskFree)
+    ioReadKbps = speed(obj.ioRead)
+    ioWriteKbps = speed(obj.ioWrite)
+    swapPct = pct(obj.swapPct)
+    swapUsedMB = mb(obj.swapUsed)
+    swapTotalMB = mb(obj.swapTotal)
+    var mounts = []
+    if (obj.diskMounts && Array.isArray(obj.diskMounts)) {
+      for (var mi = 0; mi < obj.diskMounts.length; mi++) {
+        var mr = obj.diskMounts[mi]
+        if (mr && mr.length >= 2) mounts.push([String(mr[0]), formatPct(Number(mr[1]))])
+      }
+    }
+    diskMounts = mounts
+
     topCpu = buildTop(obj.procCPU, "pct")
     topRam = buildTop(obj.procRAM, "mem")
     topGpu = buildTop(obj.procGPU, "pct")
     topVram = buildTop(obj.procVRAM, "mem")
     topUp = buildTop(obj.procUp, "net")
     topDown = buildTop(obj.procDown, "net")
+    topSwap = buildTop(obj.procSwap, "mem")
 
     // Auto-scale peaks with slow decay for the network bars.
     if (upKbps >= 0) upPeak = Math.max(upKbps, upPeak * 0.985, 100)
@@ -216,68 +397,24 @@ BarWidget {
     rowSpacing: Commons.Style.space(root.vertical ? 4 : 8)
     columnSpacing: Commons.Style.space(8)
 
-    Metric {
-      label: strings.t("ostats.up")
-      valueText: root.upSpeed.num
-      unit: root.upSpeed.unit
-      unitWidest: "MB/s"
-      showBar: false
-      showTooltip: true
-      reserveSample: "000.0"
-      topProcs: root.topUp
-      visible: root.upKbps >= 0
-    }
-
-    Metric {
-      label: strings.t("ostats.down")
-      valueText: root.downSpeed.num
-      unit: root.downSpeed.unit
-      unitWidest: "MB/s"
-      showBar: false
-      showTooltip: true
-      reserveSample: "000.0"
-      topProcs: root.topDown
-      visible: root.downKbps >= 0
-    }
-
-    Metric {
-      label: strings.t("ostats.cpu")
-      unit: "%"
-      valueText: root.formatPct(root.cpuPct)
-      ratio: root.pctRatio(root.cpuPct)
-      revealOnHover: true
-      topProcs: root.topCpu
-      visible: root.cpuPct >= 0
-    }
-
-    Metric {
-      label: strings.t("ostats.ram")
-      unit: "%"
-      valueText: root.formatPct(root.memPct)
-      ratio: root.pctRatio(root.memPct)
-      revealOnHover: true
-      topProcs: root.topRam
-      visible: root.memPct >= 0
-    }
-
-    Metric {
-      label: strings.t("ostats.gpu")
-      unit: "%"
-      valueText: root.formatPct(root.gpuPct)
-      ratio: root.pctRatio(root.gpuPct)
-      revealOnHover: true
-      topProcs: root.topGpu
-      visible: root.gpuPct >= 0
-    }
-
-    Metric {
-      label: strings.t("ostats.vram")
-      unit: "%"
-      valueText: root.formatPct(root.vramPct)
-      ratio: root.pctRatio(root.vramPct)
-      revealOnHover: true
-      topProcs: root.topVram
-      visible: root.vramPct >= 0
+    Repeater {
+      id: metricRepeater
+      model: root.orderedMetrics
+      delegate: Metric {
+        label: modelData.label
+        unit: modelData.unit
+        unitWidest: modelData.unitWidest
+        valueText: modelData.valueText
+        ratio: modelData.ratio
+        showBar: modelData.showBar
+        revealOnHover: modelData.revealOnHover
+        showTooltip: modelData.showTooltip
+        reserveSample: modelData.reserveSample
+        topProcs: modelData.top
+        warn: modelData.warn
+        crit: modelData.crit
+        tipDetails: modelData.details
+      }
     }
   }
 
@@ -299,7 +436,10 @@ BarWidget {
     property string reserveSample: ""    // reserve value-column width for this sample
     property string unitWidest: metric.unit   // widest possible unit for cell width
     property var topProcs: []                 // [[name, value], ...] top-N processes for this metric
-    readonly property bool alarming: showBar && ratio >= 0.9
+    property real warn: 90                   // alert threshold (percent); > crit = crit
+    property real crit: 95                   // crit threshold (percent)
+    property var tipDetails: []              // extra tooltip lines (e.g. disk/swap info)
+    readonly property int level: showBar && ratio >= 0 ? root.alertLevel(ratio * 100, warn, crit) : 0
     readonly property real reservedWidth: reserveSample !== "" ? Math.ceil(reserve.advanceWidth) : 0
 
     implicitWidth: inner.implicitWidth
@@ -428,6 +568,20 @@ BarWidget {
             font.bold: true
           }
 
+          // Extra detail lines (e.g. disk used/total, swap, mount list).
+          Repeater {
+            model: metric.tipDetails
+            delegate: Text {
+              anchors.horizontalCenter: parent.horizontalCenter
+              textFormat: Text.PlainText
+              text: modelData
+              color: Commons.Color.tooltip.text
+              opacity: 0.7
+              font.family: root.fontFamily
+              font.pixelSize: Commons.Style.font.caption
+            }
+          }
+
           // Top-N processes using this metric, when available.
           Repeater {
             id: tipRepeater
@@ -534,7 +688,7 @@ BarWidget {
         anchors.verticalCenter: parent.verticalCenter
         visible: metric.showBar && ratio >= 0
         ratio: metric.ratio
-        alarming: metric.alarming
+        fill: root.alertColor(metric.level)
       }
 
       // Numeric cell (reserved width when reserveSample set; number unpadded).
@@ -543,7 +697,7 @@ BarWidget {
         visible: !metric.revealOnHover
         textFormat: Text.PlainText
         text: metric.valueText
-        color: metric.alarming ? root.urgent : root.fg
+        color: metric.level >= 2 ? root.urgent : root.fg
         font.family: root.fontFamily
         font.pixelSize: Commons.Style.font.bodySmall
         horizontalAlignment: Text.AlignRight
@@ -569,7 +723,7 @@ BarWidget {
   component MiniBar: Item {
     id: mini
     property real ratio: -1
-    property bool alarming: false
+    property color fill: root.accent
 
     implicitWidth: Math.max(3, Commons.Style.space(4))
     implicitHeight: Commons.Style.space(14)
@@ -586,10 +740,171 @@ BarWidget {
         anchors.bottom: parent.bottom
         height: track.height * root.clamp01(mini.ratio < 0 ? 0 : mini.ratio)
         radius: track.radius
-        color: mini.alarming ? root.urgent : root.accent
+        color: mini.fill
 
         Behavior on height {
           NumberAnimation { duration: Commons.Style.duration(160); easing.type: Easing.OutCubic }
+        }
+      }
+    }
+  }
+
+  // Right-click anywhere on the widget opens/closes the settings panel.
+  // The panel appears just below-right of the cursor, where the user clicked.
+  property real settingsAnchorX: 0
+  property real settingsAnchorY: 0
+  MouseArea {
+    anchors.fill: parent
+    acceptedButtons: Qt.RightButton
+    onClicked: {
+      try {
+        var scene = root.mapToScene(mouse.x, mouse.y)
+        if (scene) { root.settingsAnchorX = scene.x; root.settingsAnchorY = scene.y }
+      } catch (e) { }
+      root.settingsOpen = !root.settingsOpen
+    }
+  }
+
+  // Settings panel: toggle which metrics show and reorder them. It is a small
+  // focusable layer window (unlike the hover tooltip), positioned at the bar
+  // edge. Uses the same PanelWindow + margins pattern as the tooltip, which
+  // maps reliably.
+  PanelWindow {
+    id: settingsWindow
+    visible: root.settingsOpen
+    screen: root.QsWindow.window ? root.QsWindow.window.screen : null
+    color: "transparent"
+    implicitWidth: settingsCard.implicitWidth
+    implicitHeight: settingsCard.implicitHeight
+    exclusionMode: ExclusionMode.Ignore
+    focusable: true
+    // Capture clicks over the card so its checkbox/reorder controls work;
+    // unlike the click-through hover tooltip, this is an interactive panel.
+    mask: Region { item: settingsCard }
+    WlrLayershell.layer: WlrLayer.Overlay
+    WlrLayershell.namespace: "ostats-settings"
+    WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+
+    anchors.top: settingsEdge !== "bottom"
+    anchors.bottom: settingsEdge === "bottom"
+    anchors.left: settingsEdge !== "right"
+    anchors.right: settingsEdge === "right"
+    margins.top: settingsTopMargin
+    margins.bottom: settingsBottomMargin
+    margins.left: settingsLeftMargin
+    margins.right: settingsRightMargin
+
+    property string settingsEdge: root.bar ? root.bar.position : "top"
+    property real settingsTopMargin: 0
+    property real settingsBottomMargin: 0
+    property real settingsLeftMargin: 0
+    property real settingsRightMargin: 0
+
+    onVisibleChanged: if (visible) Qt.callLater(placeSettings)
+
+    function placeSettings() {
+      var win = root.QsWindow.window
+      if (!win || !win.screen) return
+      // Position below the widget on the bar, centered on its slot. Map the
+      // widget's midpoint through the bar window (which spans the screen) the
+      // same way the tooltip does, so the panel lands under the widget.
+      var mid = win.contentItem.mapFromItem(root, root.width / 2, root.height)
+      var px = mid.x - settingsWindow.implicitWidth / 2
+      var py = mid.y + 6
+      px = Math.max(4, Math.min(px, win.screen.width - settingsWindow.implicitWidth - 4))
+      py = Math.max(4, Math.min(py, win.screen.height - settingsWindow.implicitHeight - 4))
+      settingsWindow.settingsLeftMargin = Math.round(px)
+      settingsWindow.settingsRightMargin = Math.round(win.screen.width - px - settingsWindow.implicitWidth)
+      settingsWindow.settingsTopMargin = Math.round(py)
+      settingsWindow.settingsBottomMargin = Math.round(win.screen.height - py - settingsWindow.implicitHeight)
+    }
+
+    BorderSurface {
+      id: settingsCard
+      anchors.fill: parent
+      color: Commons.Color.tooltip.background
+      borderSpec: Commons.Border.surfaceSpec("tooltip", "border", Commons.Color.tooltip.border, 1)
+      radius: Commons.Style.cornerRadius
+      implicitWidth: settingsColumn.implicitWidth + 20
+      implicitHeight: settingsColumn.implicitHeight + 14
+
+      Column {
+        id: settingsColumn
+        anchors.centerIn: parent
+        spacing: Commons.Style.space(2)
+
+        // Title row with a close button at the top-right.
+        Row {
+          spacing: Commons.Style.space(24)
+          Text {
+            text: strings.t("ostats.settings")
+            color: Commons.Color.tooltip.text
+            font.family: root.fontFamily
+            font.pixelSize: Commons.Style.font.body
+            font.bold: true
+          }
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: "✕"
+            color: Commons.Color.tooltip.text
+            opacity: 0.7
+            font.family: root.fontFamily
+            font.pixelSize: Commons.Style.font.body
+            MouseArea {
+              anchors.fill: parent
+              onClicked: root.settingsOpen = false
+            }
+          }
+        }
+
+        // One row per metric: checkbox to show/hide + up/down reorder.
+        Repeater {
+          model: root.settingsItems
+          delegate: Row {
+            spacing: Commons.Style.space(8)
+            Text {
+              width: Commons.Style.space(20)
+              font.family: root.fontFamily
+              font.pixelSize: Commons.Style.font.bodySmall
+              text: modelData.label
+              color: Commons.Color.tooltip.text
+            }
+            // Toggle whether this metric shows.
+            Text {
+              width: Commons.Style.space(22)
+              font.family: root.fontFamily
+              font.pixelSize: Commons.Style.font.bodySmall
+              text: modelData.visible ? "✓" : "✗"
+              color: modelData.visible ? Commons.Color.tooltip.text : Commons.Util.alpha(Commons.Color.tooltip.text, 0.4)
+              MouseArea {
+                anchors.fill: parent
+                onClicked: root.setMetricVisible(modelData.id, !modelData.visible)
+              }
+            }
+            // up / down reorder buttons.
+            Text {
+              width: Commons.Style.space(34)
+              font.family: root.fontFamily
+              font.pixelSize: Commons.Style.font.bodySmall
+              text: root.reorderArrow(modelData.id, -1)
+              color: Commons.Color.tooltip.text
+              MouseArea {
+                anchors.fill: parent
+                onClicked: root.moveMetric(modelData.id, -1)
+              }
+            }
+            Text {
+              width: Commons.Style.space(34)
+              font.family: root.fontFamily
+              font.pixelSize: Commons.Style.font.bodySmall
+              text: root.reorderArrow(modelData.id, 1)
+              color: Commons.Color.tooltip.text
+              MouseArea {
+                anchors.fill: parent
+                onClicked: root.moveMetric(modelData.id, 1)
+              }
+            }
+          }
         }
       }
     }

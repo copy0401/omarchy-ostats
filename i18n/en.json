@@ -6,6 +6,13 @@
   "ostats.vram": "VRAM",
   "ostats.up": "↑",
   "ostats.down": "↓",
+  "ostats.hd": "HD",
+  "ostats.ioR": "▲",
+  "ostats.ioW": "▼",
+  "ostats.swp": "SWP",
+  "ostats.diskUsed": "Used",
+  "ostats.swapUsed": "Used",
+  "ostats.settings": "OStats settings",
   "ostats.kbps": "KB/s",
   "ostats.unknown": "—"
 }
