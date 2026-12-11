@@ -249,6 +249,24 @@ BarWidget {
     implicitWidth: inner.implicitWidth
     implicitHeight: inner.implicitHeight
 
+    // Percent metrics reveal their value through the bar's own tooltip, so it
+    // sizes, positions and delays exactly like every other widget's tooltip.
+    // The bar only shows it while `tooltipHovered` is true.
+    readonly property bool tooltipHovered: hover.containsMouse && metric.revealOnHover
+    readonly property string tipText: metric.valueText + (metric.unit !== "" ? " " + metric.unit : "")
+
+    function showTip() {
+      if (root.bar && metric.tooltipHovered && metric.tipText !== "")
+        root.bar.showTooltip(metric, metric.tipText)
+    }
+
+    function hideTip() {
+      if (root.bar) root.bar.hideTooltip(metric)
+    }
+
+    onVisibleChanged: if (!visible) hideTip()
+    Component.onDestruction: hideTip()
+
     // Hover sensor; doesn't block clicks or other interaction.
     // NOTE: anchors inside a Row break it — keep this on the outer Item.
     MouseArea {
@@ -256,6 +274,10 @@ BarWidget {
       anchors.fill: parent
       hoverEnabled: true
       acceptedButtons: Qt.NoButton
+      onContainsMouseChanged: {
+        if (containsMouse) metric.showTip()
+        else metric.hideTip()
+      }
     }
 
     // Measuring only — never rendered. Reserves column width; actual value
@@ -331,13 +353,6 @@ BarWidget {
         font.pixelSize: Commons.Style.font.bodySmall
         width: Math.ceil(unitMetrics.advanceWidth)
       }
-    }
-
-    // Percent metrics: numeric value on hover via tooltip (not inline).
-    // qs.Ui PanelToolTip renders PlainText; text is computed digits only.
-    PanelToolTip {
-      visible: metric.revealOnHover && hover.containsMouse
-      text: metric.valueText + (metric.unit !== "" ? " " + metric.unit : "")
     }
   }
 
