@@ -136,11 +136,12 @@ def net_sample():
 # ---------------------------------------------------------------- GPU
 
 def _first_gpu_device():
-    """Find first GPU device dir under /sys/class/drm; return (vendor, path)."""
+    """Find the main GPU device dir under /sys/class/drm; return (vendor, path)."""
     try:
         cards = sorted(os.listdir(SYS_DRM))
     except OSError:
         return (None, None)
+    best = None
     for card in cards:
         if not card.startswith("card") or "-" in card:
             continue
@@ -157,8 +158,14 @@ def _first_gpu_device():
             vendor = "intel"
         else:
             vendor = None
-        return (vendor, dev)
-    return (None, None)
+        # Prefer the GPU with the most dedicated VRAM, so a discrete card wins
+        # over an integrated one that happens to sort first (card0).
+        vram_total = read_int(os.path.join(dev, "mem_info_vram_total")) or 0
+        if best is None or vram_total > best[0]:
+            best = (vram_total, vendor, dev)
+    if best is None:
+        return (None, None)
+    return (best[1], best[2])
 
 
 def nvidia_gpu():
