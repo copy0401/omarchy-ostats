@@ -612,27 +612,11 @@ BarWidget {
     }
 
     // Reserved column widths for the process list, so values line up in one
-    // column (and units align across rows) regardless of name lengths.
-    readonly property real tipNameColumnWidth: {
-      var w = Commons.Style.space(120)
-      for (var i = 0; i < metric.topProcs.length; i++) {
-        var nm = tipNameMetrics
-        nm.text = metric.topProcs[i][0] + " (" + metric.topProcs[i][1] + ")"
-        w = Math.max(w, nm.advanceWidth + Commons.Style.space(8))
-      }
-      return w
-    }
-    readonly property real tipValueColumnWidth: {
-      var w = Commons.Style.space(28)
-      for (var i = 0; i < metric.topProcs.length; i++) {
-        var vm = tipValueMetrics
-        vm.text = metric.topProcs[i][2]
-        w = Math.max(w, vm.advanceWidth)
-      }
-      return w
-    }
-    TextMetrics { id: tipNameMetrics; font.family: root.fontFamily; font.pixelSize: Commons.Style.font.caption }
-    TextMetrics { id: tipValueMetrics; font.family: root.fontFamily; font.pixelSize: Commons.Style.font.caption }
+    // column (and units align across rows) regardless of name lengths. Fixed
+    // widths (values right-align, names elide) avoid any TextMetrics mutation,
+    // which previously caused a binding-loop WARN spam.
+    property real tipNameColumnWidth: Commons.Style.space(140)
+    property real tipValueColumnWidth: Commons.Style.space(72)
 
     // Hover sensor; doesn't block clicks or other interaction.
     // NOTE: anchors inside a Row break it — keep this on the outer Item.
@@ -774,6 +758,10 @@ BarWidget {
     visible: root.settingsOpen
     screen: root.QsWindow.window ? root.QsWindow.window.screen : null
     color: "transparent"
+    // Window sizes to the card; the card anchors.fill's the window and also
+    // sizes to its own content column (implicitWidth). The binding-loop WARN
+    // spam was fixed in the Metric delegate by making the tip column widths
+    // fixed constants instead of TextMetrics-backed bindings.
     implicitWidth: settingsCard.implicitWidth
     implicitHeight: settingsCard.implicitHeight
     exclusionMode: ExclusionMode.Ignore
