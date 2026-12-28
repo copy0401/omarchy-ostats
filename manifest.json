@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "copy0401.ostats",
   "name": "OStats",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "author": "copy0401",
   "license": "MIT",
   "description": "Compact bar widget: CPU, RAM, GPU and VRAM usage bars plus total network upload/download speed (B/s, KB/s, MB/s auto), refreshed every second. Hover any metric to see its value and the top 5 processes using it (name + pid).",
@@ -19,7 +19,8 @@
     "category": "System",
     "allowMultiple": true,
     "defaults": {
-      "updateIntervalMs": 1000
+      "updateIntervalMs": 1000,
+      "showNetwork": true
     },
     "schema": [
       {
@@ -31,6 +32,13 @@
         "max": 10000,
         "step": 100,
         "defaultValue": 1000
+      },
+      {
+        "key": "showNetwork",
+        "type": "boolean",
+        "label": "Show network speed",
+        "description": "Show the UP/DOWN network speed next to the usage bars.",
+        "defaultValue": true
       }
     ],
     "defaultSection": "right"

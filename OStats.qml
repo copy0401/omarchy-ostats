@@ -38,6 +38,8 @@ BarWidget {
 
   // ---------------------------------------------------------------- state
   // Percent metrics use -1 for "unknown"; such metrics are hidden.
+  readonly property bool showNetwork: setting("showNetwork", true) !== false
+
   property real cpuPct: -1
   property real memPct: -1
   property real gpuPct: -1
@@ -117,8 +119,8 @@ BarWidget {
   // ---------------------------------------------------------------- metrics model
   // Raw metric descriptors; `orderedMetrics` sorts/filters them for the bar.
   readonly property var metricList: [
-    { id: "up",   order: orderUp,   visible: showUp && upKbps >= 0,   label: strings.t("ostats.up"),   settingsLabel: "NET↑", unit: upSpeed.unit,   unitWidest: "MB/s", valueText: upSpeed.num, ratio: -1, showBar: false, revealOnHover: false, showTooltip: true, reserveSample: "000.0", top: topUp, warn: 0, crit: 0, details: [] },
-    { id: "down", order: orderDown, visible: showDown && downKbps >= 0, label: strings.t("ostats.down"), settingsLabel: "NET↓", unit: downSpeed.unit, unitWidest: "MB/s", valueText: downSpeed.num, ratio: -1, showBar: false, revealOnHover: false, showTooltip: true, reserveSample: "000.0", top: topDown, warn: 0, crit: 0, details: [] },
+    { id: "up",   order: orderUp,   visible: showNetwork && showUp && upKbps >= 0,   label: strings.t("ostats.up"),   settingsLabel: "NET↑", unit: upSpeed.unit,   unitWidest: "MB/s", valueText: upSpeed.num, ratio: -1, showBar: false, revealOnHover: false, showTooltip: true, reserveSample: "000.0", top: topUp, warn: 0, crit: 0, details: [] },
+    { id: "down", order: orderDown, visible: showNetwork && showDown && downKbps >= 0, label: strings.t("ostats.down"), settingsLabel: "NET↓", unit: downSpeed.unit, unitWidest: "MB/s", valueText: downSpeed.num, ratio: -1, showBar: false, revealOnHover: false, showTooltip: true, reserveSample: "000.0", top: topDown, warn: 0, crit: 0, details: [] },
     { id: "ioRead",  order: orderIoRead, visible: showIoRead && ioReadKbps >= 0, label: strings.t("ostats.ioR"), settingsLabel: "IO▲", unit: ioReadSpeed.unit, unitWidest: "MB/s", valueText: ioReadSpeed.num, ratio: -1, showBar: false, revealOnHover: false, showTooltip: true, reserveSample: "000.0", top: [], warn: 0, crit: 0, details: [] },
     { id: "ioWrite", order: orderIoWrite, visible: showIoWrite && ioWriteKbps >= 0, label: strings.t("ostats.ioW"), settingsLabel: "IO▼", unit: ioWriteSpeed.unit, unitWidest: "MB/s", valueText: ioWriteSpeed.num, ratio: -1, showBar: false, revealOnHover: false, showTooltip: true, reserveSample: "000.0", top: [], warn: 0, crit: 0, details: [] },
     { id: "cpu",  order: orderCpu,  visible: showCpu && cpuPct >= 0,  label: strings.t("ostats.cpu"),  unit: "%", unitWidest: "%", valueText: formatPct(cpuPct), ratio: pctRatio(cpuPct), showBar: true, revealOnHover: true, showTooltip: true, reserveSample: "", top: topCpu, warn: cpuWarn, crit: cpuCrit, details: [] },

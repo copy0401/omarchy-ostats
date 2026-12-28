@@ -71,6 +71,7 @@ LICENSE
 - **▲ IO Read / ▼ IO Write / ↑ UP / ↓ DOWN**: total speed, ` B/s`/`KB/s`/`MB/s`, fixed-width cells; no bar.
   UP/DOWN hover shows the **top 5 uploaders/downloaders**.
 - **1 s** update; configure `updateIntervalMs` (min 500, max 10000).
+- Hide UP/DOWN with `showNetwork` (default `true`).
 
 ### Settings panel (right-click)
 
@@ -107,6 +108,7 @@ Reorder by setting `orderUp` / `orderDown` / `orderIoRead` / `orderIoWrite` / `o
 omarchy bar move copy0401.ostats --section right
 omarchy bar set copy0401.ostats updateIntervalMs 1000 --json   # 1 s (default); 500 = min
 omarchy bar set copy0401.ostats showCpu false --json           # hide a metric
+omarchy bar set copy0401.ostats showNetwork false --json       # hide network speed
 omarchy plugin disable copy0401.ostats
 ```
 
