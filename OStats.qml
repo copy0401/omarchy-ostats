@@ -139,6 +139,25 @@ BarWidget {
     return arr
   }
 
+  // Stable list of metric IDs in the configured order. Depends only on the
+  // order settings (NOT on the once-a-second stat values), so the Repeater
+  // below does not destroy/recreate its delegates on every stats update.
+  // Recreating them also destroyed/recreated each metric's tooltip surface,
+  // which made an open tooltip flash away every second.
+  readonly property var orderedMetricIds: {
+    var arr = [
+      { id: "up", order: orderUp }, { id: "down", order: orderDown },
+      { id: "ioRead", order: orderIoRead }, { id: "ioWrite", order: orderIoWrite },
+      { id: "cpu", order: orderCpu }, { id: "ram", order: orderRam },
+      { id: "gpu", order: orderGpu }, { id: "vram", order: orderVram },
+      { id: "disk", order: orderDisk }, { id: "swap", order: orderSwap }
+    ]
+    arr.sort(function(a, b) { return a.order - b.order })
+    var out = []
+    for (var i = 0; i < arr.length; i++) out.push(arr[i].id)
+    return out
+  }
+
   // Items shown in the settings panel, in the same order as the bar
   // (sorted by the per-metric order index). Includes hidden metrics so they
   // can be toggled back on.
@@ -399,21 +418,31 @@ BarWidget {
 
     Repeater {
       id: metricRepeater
-      model: root.orderedMetrics
+      model: root.orderedMetricIds
       delegate: Metric {
-        label: modelData.label
-        unit: modelData.unit
-        unitWidest: modelData.unitWidest
-        valueText: modelData.valueText
-        ratio: modelData.ratio
-        showBar: modelData.showBar
-        revealOnHover: modelData.revealOnHover
-        showTooltip: modelData.showTooltip
-        reserveSample: modelData.reserveSample
-        topProcs: modelData.top
-        warn: modelData.warn
-        crit: modelData.crit
-        tipDetails: modelData.details
+        readonly property string metricId: modelData
+        // Live descriptor for this id. Re-evaluates whenever root.metricList
+        // changes (every stats update), refreshing the displayed values in
+        // place without rebuilding the delegate or its tooltip window.
+        readonly property var desc: {
+          for (var i = 0; i < root.metricList.length; i++)
+            if (root.metricList[i].id === metricId) return root.metricList[i]
+          return null
+        }
+        visible: desc ? desc.visible : false
+        label: desc ? desc.label : ""
+        unit: desc ? desc.unit : ""
+        unitWidest: desc ? desc.unitWidest : ""
+        valueText: desc ? desc.valueText : ""
+        ratio: desc ? desc.ratio : -1
+        showBar: desc ? desc.showBar : false
+        revealOnHover: desc ? desc.revealOnHover : false
+        showTooltip: desc ? desc.showTooltip : false
+        reserveSample: desc ? desc.reserveSample : ""
+        topProcs: desc ? desc.top : []
+        warn: desc ? desc.warn : 90
+        crit: desc ? desc.crit : 95
+        tipDetails: desc ? desc.details : []
       }
     }
   }
@@ -454,22 +483,42 @@ BarWidget {
     property bool tipOpen: false
 
     onTipHoveredChanged: {
-      if (tipHovered) tipDelay.restart()
-      else {
+      if (tipHovered) {
+        // On the metric: cancel any pending close and open after the delay.
+        tipCloseTimer.stop()
+        tipDelay.restart()
+      } else {
+        // Left the metric. Don't close instantly: percent metrics shift under a
+        // stationary cursor every stats update (a network digit changing width
+        // pushes the whole row), so containsMouse can flicker false for an
+        // instant. Only close once the cursor has genuinely stayed away for the
+        // full tipCloseTimer grace — content refreshes then never pop the
+        // tooltip shut, the window just updates in place.
         tipDelay.stop()
-        tipOpen = false
+        tipCloseTimer.restart()
       }
     }
 
-    onTipOpenChanged: { if (tipOpen) tip.place() }
+    onTipOpenChanged: { if (tipOpen) tip.place(); else tipCloseTimer.stop() }
 
     Timer {
       id: tipDelay
-      interval: 400
+      interval: 200
       onTriggered: if (metric.tipHovered) {
         metric.tipOpen = true
         tip.place()
       }
+    }
+
+    // Grace before dismissing. Re-armed every time the cursor leaves the metric,
+    // and only closes if the cursor is STILL away when it fires. Kept at 1s so
+    // the tooltip stays up through short hover flickers (the row shifting under
+    // a stationary cursor on a stats update) but still closes promptly once the
+    // cursor has genuinely been off the metric for 1s.
+    Timer {
+      id: tipCloseTimer
+      interval: 1000
+      onTriggered: if (!metric.tipHovered) metric.tipOpen = false
     }
 
     // The widget's width can change while the tooltip is up (network digits
@@ -512,7 +561,7 @@ BarWidget {
       // Positioned before the surface maps, so it never flashes at 0,0.
       property bool placed: false
 
-      onVisibleChanged: if (!visible) placed = false
+      onVisibleChanged: if (!visible && !metric.tipOpen) placed = false
       onImplicitWidthChanged: if (visible || metric.tipOpen) place()
       onImplicitHeightChanged: if (visible || metric.tipOpen) place()
 
